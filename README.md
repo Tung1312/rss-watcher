@@ -29,20 +29,13 @@ python3 bot.py
 
 The unit file is included in the repo: `rss-watcher.service`. By default the bot lives in `/opt/rss-watcher` and runs as the `rss-watcher` user.
 
+Copy the repo to the server, fill in `.env`, then:
+
 ```bash
-# 1. Create a dedicated system user (no login shell)
-sudo useradd --system --home /opt/rss-watcher --shell /usr/sbin/nologin rss-watcher
-
-# 2. Copy code + config
-sudo mkdir -p /opt/rss-watcher
-sudo cp bot.py .env /opt/rss-watcher/
-sudo chown -R rss-watcher:rss-watcher /opt/rss-watcher
-
-# 3. Install the service
-sudo cp rss-watcher.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now rss-watcher.service
+sudo ./install-service.sh
 ```
+
+The script creates a dedicated `rss-watcher` user, installs `bot.py`, `.env` and the systemd unit (`rss-watcher.service`) into `/opt/rss-watcher`, then enables + starts the service. Re-run it after any code/config change.
 
 Verify:
 
@@ -51,13 +44,13 @@ systemctl status rss-watcher          # service status
 journalctl -u rss-watcher -f          # follow logs (the bot prints to stdout)
 ```
 
-After changing `.env` or `bot.py`, restart:
+After changing `.env` or `bot.py`, re-run `sudo ./install-service.sh` (it re-copies the files and restarts), or restart directly if you edited the files in `/opt/rss-watcher`:
 
 ```bash
 sudo systemctl restart rss-watcher
 ```
 
-> To use a different directory or user, adjust `WorkingDirectory`, `ExecStart`, `ReadWritePaths` and `User` in `rss-watcher.service`, then run `systemctl daemon-reload` again.
+> To use a different directory or user, adjust `APP_DIR`/`APP_USER` in `install-service.sh` and `WorkingDirectory`, `ExecStart`, `ReadWritePaths`, `User` in `rss-watcher.service` to match.
 
 ## Notes
 
