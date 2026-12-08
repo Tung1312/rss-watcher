@@ -26,15 +26,13 @@ FEED_URL = os.environ.get('FEED_URL', '')
 WEBHOOK_URL = os.environ.get('DISCORD_WEBHOOK_URL', '')
 KEYWORDS = [k.strip().lower() for k in os.environ.get('KEYWORDS', '').split(',') if k.strip()]
 INTERVAL = max(10, int(os.environ.get('CHECK_INTERVAL_SECONDS') or 300))
-MESSAGE_FORMAT = os.environ.get('MESSAGE_FORMAT', '')
 UA = {'user-agent': 'Mozilla/5.0 (rss-bot)'}
 
 if not FEED_URL or not WEBHOOK_URL or not KEYWORDS:
     sys.exit('Missing config in .env: FEED_URL, DISCORD_WEBHOOK_URL and KEYWORDS are required')
 
 SEEN_FILE = BASE_DIR / 'seen.json'
-first_run = not SEEN_FILE.exists()
-seen = set() if first_run else set(json.loads(SEEN_FILE.read_text(encoding='utf-8')))
+seen = set(json.loads(SEEN_FILE.read_text(encoding='utf-8'))) if SEEN_FILE.exists() else set()
 
 ITEM_RE = re.compile(r'<item>(.*?)</item>', re.S)
 CATEGORY_RE = re.compile(r'<category(?:\s[^>]*)?>(.*?)</category>', re.S)
@@ -57,6 +55,7 @@ def parse_items(xml: str) -> list[dict]:
             'id': pick('guid') or pick('link'),
             'title': pick('title'),
             'link': pick('link'),
+            'description': re.sub(r'<[^>]+>', '', pick('description')).strip(),
             'categories': [decode(c) for c in CATEGORY_RE.findall(block)],
         })
     return items
@@ -74,15 +73,36 @@ def is_match(item: dict) -> bool:
     return any(k in t for k in KEYWORDS for t in texts)
 
 
+# Best-effort: read the article page's JSON-LD for cover image and metadata (the site has no OG tags)
+def fetch_preview(link: str) -> dict:
+    try:
+        m = re.search(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', fetch(link), re.S)
+        data = json.loads(m.group(1)) if m else {}
+        image = data.get('image') or {}
+        if isinstance(image, list):
+            image = image[0] if image else {}
+        author = data.get('author') or {}
+        return {
+            'image': image.get('url', '') if isinstance(image, dict) else str(image),
+            'description': str(data.get('description') or '').strip(),
+            'author': author.get('name', '') if isinstance(author, dict) else str(author),
+            'date': str(data.get('datePublished') or '')[:10],
+        }
+    except Exception:
+        return {}  # preview is optional; the embed still goes out with feed data only
+
+
 def notify(item: dict) -> None:
-    # Embed: clickable title, MESSAGE_FORMAT as description (masked links work there)
-    description = (MESSAGE_FORMAT
-                   .replace('{title}', item['title'])
-                   .replace('{link}', item['link'])
-                   .replace('\\n', '\n'))[:4096]
+    preview = fetch_preview(item['link'])
+    description = preview.get('description') or item['description']
+    if not description:
+        byline = ' · '.join(p for p in (preview.get('author'), preview.get('date')) if p)
+        description = f'By {byline}' if byline else ''
     embed = {'title': item['title'][:256], 'url': item['link']}
     if description:
-        embed['description'] = description
+        embed['description'] = description[:4096]
+    if preview.get('image'):
+        embed['image'] = {'url': preview['image']}
     req = urllib.request.Request(
         WEBHOOK_URL,
         data=json.dumps({'embeds': [embed]}).encode(),
@@ -92,22 +112,17 @@ def notify(item: dict) -> None:
 
 
 def tick() -> None:
-    global first_run
     fresh, batch = [], set()
     for item in parse_items(fetch(FEED_URL)):
         if item['id'] and item['id'] not in seen and item['id'] not in batch:
             fresh.append(item)
             batch.add(item['id'])
     for item in fresh:
-        if not first_run and is_match(item):
+        if is_match(item):
             notify(item)
             print(f"[+] Notified: {item['title']}", flush=True)
         seen.add(item['id'])
         SEEN_FILE.write_text(json.dumps(sorted(seen)), encoding='utf-8')
-    if first_run:
-        print(f'[i] First run: saved {len(seen)} existing feed items, '
-              'only new posts will be notified from the next check', flush=True)
-        first_run = False
 
 
 print(f'[i] Watching {FEED_URL} — keywords: {", ".join(KEYWORDS)} — every {INTERVAL}s', flush=True)
