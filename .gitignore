@@ -1,0 +1,4 @@
+.env
+seen.json
+__pycache__/
+check_format.py
